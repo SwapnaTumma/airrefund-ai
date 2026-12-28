@@ -1,0 +1,86 @@
+name: Monitor policy sources
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 13 * * 1"
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check-policy-sources:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Check official policy sources
+        run: python -m air_refund.policy_updates
+
+      - name: Upload policy report
+        uses: actions/upload-artifact@v4
+        with:
+          name: policy-change-report
+          path: data/policy_updates/
+          if-no-files-found: warn
+
+      - name: Open issue for policy changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import json
+          import subprocess
+
+          report = json.loads(open("data/policy_updates/report.json", encoding="utf-8").read())
+          changed = [item for item in report if item["status"] == "changed"]
+          if not changed:
+              print("No policy source changes detected.")
+          else:
+              lines = [
+                  "A monitored policy source changed.",
+                  "",
+                  "Before approving, compare the official source and review both the policy summary and refund rules.",
+                  "",
+              ]
+              for item in changed:
+                  lines.append(f"- **{item['authority']} — {item['policy_file']}**")
+                  lines.append(f"  - Source: {item['url']}")
+                  lines.append(f"  - Candidate: `data/policy_updates/{item['policy_file'].replace('.md', '.changed.txt')}`")
+              lines.extend([
+                  "",
+                  "## Required follow-up",
+                  "",
+                  "- [ ] Review the official page",
+                  "- [ ] Update the relevant Markdown policy summary",
+                  "- [ ] Update `air_refund/rules.py` if refund logic changed",
+                  "- [ ] Run `python -m pytest`",
+                  "- [ ] Approve and commit a new source snapshot",
+              ])
+              title = "Policy source changed - human review required"
+              existing = subprocess.run(
+                  ["gh", "issue", "list", "--state", "open", "--search", title, "--json", "number"],
+                  capture_output=True,
+                  text=True,
+                  check=True,
+              ).stdout
+              if json.loads(existing):
+                  print("A policy-review issue is already open.")
+              else:
+                  subprocess.run(
+                      ["gh", "issue", "create", "--title", title, "--body", "\n".join(lines)],
+                      check=True,
+                  )
+          PY
